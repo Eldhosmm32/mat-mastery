@@ -6,6 +6,65 @@ const db = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 // Supabase Data Fetching & Sync
 // =========================================================
 
+async function fetchStudentShopItems(studentId, secretCode) {
+  const { data, error } = await db.rpc("get_student_shop_items", {
+    p_student_id: studentId,
+    p_secret_code: secretCode,
+  });
+
+  if (error) {
+    console.error("Could not load assigned shop items:", error);
+    return { items: [], hasError: true };
+  }
+
+  return {
+    items: (data || []).map((item) => ({
+      id: item.id,
+      name: item.name,
+      description: item.description,
+      cost: item.cost,
+      value: item.value,
+      category: item.category,
+      image: item.image_url || "",
+    })),
+    hasError: false,
+  };
+}
+
+async function fetchStudentAppState(studentId, secretCode) {
+  const { data, error } = await db.rpc("get_student_app_state", {
+    p_student_id: studentId,
+    p_secret_code: secretCode,
+  });
+
+  if (error) {
+    console.error("Could not load student journey state:", error);
+    return { journey: {}, lastKey: "", hasError: true };
+  }
+
+  return {
+    journey:
+      data && data.journey && typeof data.journey === "object"
+        ? data.journey
+        : {},
+    lastKey: data && typeof data.last_key === "string" ? data.last_key : "",
+    hasError: false,
+  };
+}
+
+async function syncStudentAppState(student, secretCode) {
+  const { data, error } = await db.rpc("save_student_app_state", {
+    p_student_id: student.id,
+    p_secret_code: secretCode,
+    p_journey: student.journey || {},
+    p_last_key: student.lastKey || "",
+  });
+
+  if (error) throw error;
+  if (data !== true)
+    throw new Error("Student journey state was not saved.");
+}
+
 // 1. Fetch a student only after both login credentials match.
 async function fetchStudentByUsername(username, secretCode) {
   const cleanUsername = username.trim().toLowerCase();
@@ -22,7 +81,8 @@ async function fetchStudentByUsername(username, secretCode) {
   if (!profile) return null;
 
   // Query relational tables in parallel
-  const [levelsRes, purchasesRes, historyRes] = await Promise.all([
+  const [levelsRes, purchasesRes, historyRes, shopResult, appStateResult] =
+    await Promise.all([
     db.from("user_subtopic_levels").select("*").eq("user_id", profile.id),
     db
       .from("purchases")
@@ -34,6 +94,8 @@ async function fetchStudentByUsername(username, secretCode) {
       .select("*")
       .eq("user_id", profile.id)
       .order("recorded_at", { ascending: true }),
+    fetchStudentShopItems(profile.id, secretCode),
+    fetchStudentAppState(profile.id, secretCode),
   ]);
 
   // Rebuild the in-memory subtopicProgress structure
@@ -66,6 +128,11 @@ async function fetchStudentByUsername(username, secretCode) {
       cost: p.cost,
       timestamp: new Date(p.purchased_at).getTime(),
     })),
+    shopItems: shopResult.items,
+    shopLoadError: shopResult.hasError,
+    journey: appStateResult.journey,
+    journeyLoadError: appStateResult.hasError,
+    lastKey: appStateResult.lastKey,
     subtopicProgress: subtopicProgress,
     pointsHistory: (historyRes.data || []).map((h) => ({
       timestamp: new Date(h.recorded_at).getTime(),
