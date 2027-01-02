@@ -35585,6 +35585,12 @@ for (const htmlTopic of HTML_MATH_CONTENT.topics) {
   }
 }
 
+const PRACTICE_TOPICS = HTML_MATH_CONTENT.topics.map((htmlTopic) => {
+  const topic = TOPICS.find((item) => item.name === htmlTopic.name);
+  if (!topic) throw new Error("Practice topic is missing: " + htmlTopic.name);
+  return topic;
+});
+
 const knownExplanationKeys = new Set(EXPLANATIONS.map((item) => item.key));
 for (const explanation of HTML_MATH_CONTENT.explanations) {
   if (!knownExplanationKeys.has(explanation.key)) {
@@ -35627,6 +35633,20 @@ function safeSet(key, value) {
     } catch (e) {}
   }
   memoryFallback[key] = value;
+}
+function loadStudentActivity(studentId) {
+  try {
+    const activity = JSON.parse(safeGet("mm_activity_" + studentId) || "[]");
+    return Array.isArray(activity) ? activity : [];
+  } catch (e) {
+    return [];
+  }
+}
+function saveStudentActivity(student) {
+  safeSet(
+    "mm_activity_" + student.id,
+    JSON.stringify(student.activity || []),
+  );
 }
 function showFatalError(message) {
   const card = document.getElementById("card");
@@ -36398,6 +36418,7 @@ async function enterCode() {
       return;
     }
     state.code = student.code;
+    student.activity = loadStudentActivity(student.id);
     state.student = student;
     state.secretCode = secretCode;
     shopItems = student.shopItems || [];
@@ -36643,6 +36664,31 @@ function finishRound() {
     bestTime: newBestTime,
     attempts: stat.attempts + 1,
   };
+
+  const now = Date.now();
+  const activity = Array.isArray(state.student.activity)
+    ? state.student.activity
+    : [];
+  activity.push({
+    t: now,
+    k: subtopic.key,
+    l: state.practicingLevelIdx + 1,
+    c: correctCount,
+    n: total,
+    s: Math.round(elapsed),
+    p: Math.round(roundPts),
+    m:
+      allCorrect &&
+      state.practicingLevelIdx === progress.currentLevel &&
+      stat.attempts === 0
+        ? 1
+        : 0,
+    b: personalBestEarned ? 1 : 0,
+  });
+  state.student.activity = activity
+    .filter((entry) => entry && entry.t > now - 14 * 86400000)
+    .slice(-400);
+  saveStudentActivity(state.student);
 
   let advanced = false,
     subtopicComplete = false;
@@ -36938,6 +36984,176 @@ function buildGrowthChartHTML(history) {
   );
 }
 
+function weekSummary(student) {
+  const now = new Date();
+  const start = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate() - 6,
+  ).getTime();
+  const activity = Array.isArray(student.activity) ? student.activity : [];
+  const recent = activity.filter(
+    (entry) => entry && typeof entry.t === "number" && entry.t >= start,
+  );
+  const days = [];
+  for (let i = 0; i < 7; i++) {
+    const date = new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      now.getDate() - 6 + i,
+    );
+    days.push({
+      label: date.toLocaleDateString("en-GB", { weekday: "short" }),
+      secs: 0,
+    });
+  }
+
+  const names = {};
+  TOPICS.forEach((topic) =>
+    topic.subtopics.forEach((subtopic) => {
+      names[subtopic.key] = subtopic.name;
+    }),
+  );
+  const topicCounts = {};
+  const mastered = [];
+  let secs = 0;
+  let points = 0;
+  let best = 0;
+  recent.forEach((entry) => {
+    const dayIndex = Math.min(
+      6,
+      Math.max(
+        0,
+        Math.floor(
+          (new Date(entry.t).setHours(0, 0, 0, 0) - start) / 86400000 + 0.5,
+        ),
+      ),
+    );
+    const duration = Number(entry.s) || 0;
+    secs += duration;
+    points += Number(entry.p) || 0;
+    best += entry.b ? 1 : 0;
+    days[dayIndex].secs += duration;
+    if (names[entry.k]) {
+      topicCounts[names[entry.k]] = (topicCounts[names[entry.k]] || 0) + 1;
+      if (entry.m) mastered.push(names[entry.k] + ", Level " + entry.l);
+    }
+  });
+  return {
+    rounds: recent.length,
+    secs,
+    points,
+    best,
+    days,
+    mastered,
+    topics: Object.keys(topicCounts).sort(
+      (a, b) => topicCounts[b] - topicCounts[a],
+    ),
+  };
+}
+
+function minsText(secs) {
+  if (secs < 60) return secs > 0 ? "less than 1 minute" : "0 minutes";
+  const minutes = Math.round(secs / 60);
+  return minutes + (minutes === 1 ? " minute" : " minutes");
+}
+
+function weekShareText(week) {
+  const lines = [
+    "My week on Maths Mastery",
+    "Time practised: " + minsText(week.secs),
+    "Rounds: " + week.rounds,
+    "Levels mastered: " + week.mastered.length,
+  ];
+  week.mastered.slice(0, 8).forEach((item) => lines.push(" - " + item));
+  if (week.topics.length)
+    lines.push("Practised: " + week.topics.slice(0, 6).join(", "));
+  lines.push("Points earned: " + week.points);
+  return lines.join("\n");
+}
+
+function buildMyWeekHTML(week) {
+  const maxSeconds = Math.max(
+    ...week.days.map((day) => day.secs),
+    1,
+  );
+  const bars =
+    '<div style="display:flex;align-items:flex-end;justify-content:space-between;gap:6px;height:110px;margin:10px 0 4px;">' +
+    week.days
+      .map(
+        (day) =>
+          '<div style="flex:1;text-align:center;"><div style="height:' +
+          Math.max(
+            day.secs ? 6 : 2,
+            Math.round((80 * day.secs) / maxSeconds),
+          ) +
+          "px;background:" +
+          (day.secs ? "#4f86c6" : "#dfe4ea") +
+          ';border-radius:5px 5px 0 0;"></div></div>',
+      )
+      .join("") +
+    '</div><div style="display:flex;justify-content:space-between;gap:6px;font-size:12px;color:var(--muted);">' +
+    week.days
+      .map(
+        (day) =>
+          '<span style="flex:1;text-align:center;">' + day.label + "</span>",
+      )
+      .join("") +
+    "</div>";
+  const message = week.mastered.length
+    ? "You mastered " +
+      week.mastered.length +
+      (week.mastered.length === 1 ? " level" : " levels") +
+      " this week. Well done!"
+    : week.rounds
+      ? "You practised for " +
+        minsText(week.secs) +
+        " this week. Every round makes you stronger!"
+      : "A new week, a new start. Tap Practice to begin.";
+  const row = (label, value) =>
+    '<div class="score-row"><span>' +
+    label +
+    "</span><span><strong>" +
+    value +
+    "</strong></span></div>";
+
+  return (
+    '<button class="tab-btn" id="weekBack" style="margin-bottom:10px;">&larr; Growth</button>' +
+    '<div style="font-size:20px;font-weight:800;margin-bottom:4px;">My week</div>' +
+    '<div style="font-size:13px;color:var(--muted);margin-bottom:8px;">The last 7 days</div>' +
+    '<div class="score-box" style="text-align:center;font-weight:700;">' +
+    message +
+    "</div>" +
+    (week.rounds ? bars : "") +
+    '<div class="score-box" style="text-align:left;margin-top:12px;">' +
+    row("Time practised", minsText(week.secs)) +
+    row("Rounds", week.rounds) +
+    row("Levels mastered", week.mastered.length) +
+    row("Personal best times", week.best) +
+    row("Points earned", week.points) +
+    "</div>" +
+    (week.mastered.length
+      ? '<div style="font-weight:700;margin:12px 0 4px;">Mastered this week</div>' +
+        week.mastered
+          .map(
+            (item) =>
+              '<div style="padding:4px 0;">&#10003; ' +
+              escapeHtml(item) +
+              "</div>",
+          )
+          .join("")
+      : "") +
+    (week.topics.length
+      ? '<div style="font-weight:700;margin:12px 0 4px;">Practised</div><div style="color:var(--muted);">' +
+        week.topics.map(escapeHtml).join(", ") +
+        "</div>"
+      : "") +
+    (week.rounds
+      ? '<button class="primary full" id="weekShare" style="margin-top:16px;">Share on WhatsApp</button>'
+      : '<p class="instructions" style="margin-top:12px;">This page fills up as you practise.</p>')
+  );
+}
+
 // Physical prizes cost real money, so redeeming takes two taps: the first
 // tap asks "tap again to confirm", the second completes it.
 function redeemItem(itemId) {
@@ -37137,6 +37353,7 @@ function renderInner() {
     '<button class="tab-btn ' +
     (state.phase !== "shop" &&
     state.phase !== "growth" &&
+    state.phase !== "myWeek" &&
     state.phase !== "learn" &&
     state.phase !== "learnDetail"
       ? "active"
@@ -37146,7 +37363,7 @@ function renderInner() {
     (state.phase === "shop" ? "active" : "") +
     '" id="shopTabBtn">Shop</button>' +
     '<button class="tab-btn ' +
-    (state.phase === "growth" ? "active" : "") +
+    (state.phase === "growth" || state.phase === "myWeek" ? "active" : "") +
     '" id="growthTabBtn">Growth</button>' +
     '<button class="tab-btn ' +
     (state.phase === "learn" || state.phase === "learnDetail" ? "active" : "") +
@@ -37155,7 +37372,13 @@ function renderInner() {
 
   if (state.phase === "growth") {
     card.innerHTML =
-      tabsHtml + buildGrowthChartHTML(state.student.pointsHistory);
+      tabsHtml +
+      '<button class="primary full" id="myWeekBtn" style="margin-bottom:12px;">My week</button>' +
+      buildGrowthChartHTML(state.student.pointsHistory);
+    document.getElementById("myWeekBtn").onclick = safeHandler(() => {
+      state.phase = "myWeek";
+      render();
+    });
     document.getElementById("practiceTabBtn").onclick = safeHandler(() => {
       state.phase = "home";
       render();
@@ -37172,6 +37395,41 @@ function renderInner() {
       state.phase = "learn";
       render();
     });
+    attachSwitchLink();
+    return;
+  }
+
+  if (state.phase === "myWeek") {
+    const week = weekSummary(state.student);
+    card.innerHTML = tabsHtml + buildMyWeekHTML(week);
+    document.getElementById("practiceTabBtn").onclick = safeHandler(() => {
+      state.phase = "home";
+      render();
+    });
+    document.getElementById("shopTabBtn").onclick = safeHandler(() => {
+      state.phase = "shop";
+      render();
+    });
+    document.getElementById("growthTabBtn").onclick = safeHandler(() => {
+      state.phase = "growth";
+      render();
+    });
+    document.getElementById("learnTabBtn").onclick = safeHandler(() => {
+      state.phase = "learn";
+      render();
+    });
+    document.getElementById("weekBack").onclick = safeHandler(() => {
+      state.phase = "growth";
+      render();
+    });
+    const shareButton = document.getElementById("weekShare");
+    if (shareButton)
+      shareButton.onclick = safeHandler(() => {
+        window.open(
+          "https://wa.me/?text=" + encodeURIComponent(weekShareText(week)),
+          "_blank",
+        );
+      });
     attachSwitchLink();
     return;
   }
@@ -37513,10 +37771,10 @@ function renderInner() {
         (continueItem.level + 1) +
         '</div></div><div class="chev">›</div></div>'
       : "";
-    const rows = TOPICS.map(
+    const rows = PRACTICE_TOPICS.map(
       (topic, i) =>
         '<div class="list-row topic-row" data-topic="' +
-        i +
+        TOPICS.indexOf(topic) +
         '"><div class="topic-icon" aria-hidden="true">' +
         topicIcons[i % topicIcons.length] +
         '</div><div class="topic-copy"><div class="title">' +
